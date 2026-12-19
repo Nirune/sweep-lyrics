@@ -56,7 +56,7 @@ class LayoutInterfaceMigrationTest(unittest.TestCase):
         self.assertEqual(s["ui_mode"], 1)
 
     def test_ui_mode_is_clamped(self):
-        self.assertEqual(self._load({"ui_mode": 9})["ui_mode"], 1)
+        self.assertEqual(self._load({"ui_mode": 9})["ui_mode"], 2)
         self.assertEqual(self._load({"ui_mode": -3})["ui_mode"], 0)
         self.assertEqual(self._load({"ui_mode": "nope"})["ui_mode"], 0)
 

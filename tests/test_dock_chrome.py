@@ -69,6 +69,29 @@ class DockChromeTest(unittest.TestCase):
         self.assertEqual(text.count("Dock Song"), 1)
         self.assertEqual(text.count("Dock Artist"), 1)
 
+    def test_center_shows_meta_once_and_keeps_footer_height(self):
+        # The cover is a kitty image at an absolute row, so the footer must be
+        # the same height with and without songrec / status text.
+        app.UI_MODE = app._UI_CENTER
+        for kw in ({}, {"shazam_active": True}, {"auto_paused": True}):
+            text = render_text(cover_offset=app.COVER_GUTTER, **kw)
+            self.assertEqual(text.count("Dock Song"), 1)
+            self.assertEqual(text.count("Dock Artist"), 1)
+        lines = render_text(cover_offset=app.COVER_GUTTER).splitlines()
+        # render_frame takes (artist, title): "Dock Artist" is the title here
+        title_row = next(i for i, l in enumerate(lines) if "Dock Artist" in l)
+        # the cover sits under a one-row gap, the title right below the cover
+        top = app._cover_place_top(40)
+        self.assertEqual(title_row, top + app._CENTER_COVER_ROWS)
+
+    def test_center_card_geometry(self):
+        cols, rows, left, top = app._center_card(100, 40)
+        self.assertEqual(rows, 3)
+        self.assertEqual(left * 2 + cols, 100)          # exactly centred
+        self.assertEqual(top + rows + app._CENTER_INFO_ROWS, 40 - 2)
+        self.assertIsNone(app._center_card(100, 14))   # too short: text only
+        self.assertIsNone(app._center_card(24, 40))    # too narrow: text only
+
 
 if __name__ == "__main__":
     unittest.main()

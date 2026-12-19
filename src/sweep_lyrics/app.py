@@ -1856,6 +1856,10 @@ def _cover_place_top(term_height=None):
                     floating in empty space
     """
     rows = _cover_rows()
+    if ui_centered():
+        # first row of the footer: panel border + padding above, then usable rows
+        card = _center_card(shutil.get_terminal_size(fallback=(80, 24)).columns, term_height)
+        return card[3] if card else COVER_MARGIN_TOP
     if ui_docked() and term_height and term_height > rows + 4:
         return max(COVER_MARGIN_TOP, term_height - rows - 1)
     if term_height and term_height > rows + COVER_CAPTION_ROWS + 4:
@@ -1882,6 +1886,16 @@ def show_cover(image_path, term_height=None):
             term_height = shutil.get_terminal_size(fallback=(80, 24)).lines
         except Exception:
             term_height = 24
+    left, cols, rows = COVER_MARGIN_LEFT, COVER_COLS, _cover_rows()
+    if ui_centered():
+        try:
+            term_width = shutil.get_terminal_size(fallback=(80, 24)).columns
+        except Exception:
+            term_width = 80
+        card = _center_card(term_width, term_height)
+        if not card:
+            return
+        cols, rows, left, _top = card
     top = _cover_place_top(term_height)
     try:
         subprocess.run(
@@ -1890,7 +1904,7 @@ def show_cover(image_path, term_height=None):
                 "--stdin=no",
                 "--transfer-mode=file",
                 "--scale-up",
-                f"--place={COVER_COLS}x{_cover_rows()}@{COVER_MARGIN_LEFT}x{top}",
+                f"--place={cols}x{rows}@{left}x{top}",
                 str(image_path),
             ],
             stdout=sys.stdout,
@@ -2596,7 +2610,7 @@ SETTINGS_FILE = CACHE_DIR / "settings.json"
 # layout_mode is int 0..4 → classic / bait / timeline / hud / split
 # ui_mode    is int 0..1 → standard / dock (global interface chrome)
 _LAYOUT_NAMES = ("classic", "bait", "timeline", "hud", "split")
-_UI_NAMES = ("standard", "dock")
+_UI_NAMES = ("standard", "dock", "center")
 
 _SETTINGS_CATEGORIES = [
     ("layout", "Layout", [
@@ -2606,7 +2620,7 @@ _SETTINGS_CATEGORIES = [
         ("word_style",           "Per-word style",           "int",   5,    0,     6,    1),
     ]),
     ("interface", "Interface", [
-        ("ui_mode",              "Mode",                     "int",   0,    0,     1,    1),
+        ("ui_mode",              "Mode",                     "int",   0,    0,     2,    1),
     ]),
     ("animation", "Lyric animation", [
         ("animation",            "Lyric style",              "str",   "wipe", None, None, None),
@@ -2704,7 +2718,7 @@ def load_settings():
         except Exception:
             pass
     try:
-        s["ui_mode"] = max(0, min(1, int(s.get("ui_mode", 0))))
+        s["ui_mode"] = max(0, min(2, int(s.get("ui_mode", 0))))
     except (TypeError, ValueError):
         s["ui_mode"] = 0
     # Migrate the old integer animation index (pre-name settings) to a name,
@@ -2801,7 +2815,7 @@ def apply_settings(s):
         UI_MODE = int(s.get("ui_mode", 0))
     except (TypeError, ValueError):
         UI_MODE = 0
-    UI_MODE = max(0, min(_UI_DOCK, UI_MODE))
+    UI_MODE = max(0, min(_UI_CENTER, UI_MODE))
     WORD_MODE = bool(s.get("word_mode", True))
     try:
         WORD_SIZE = max(0, min(2, int(s.get("word_size", 1))))
@@ -2828,7 +2842,7 @@ def apply_settings(s):
 
 
 LAYOUT_MODE = 0  # 0 classic · 1 bait · 2 timeline · 3 hud · 4 split
-UI_MODE = 0      # 0 standard · 1 dock (interface chrome, independent of layout)
+UI_MODE = 0      # 0 standard · 1 dock · 2 center (interface chrome, independent of layout)
 
 # ---- lyric layout vs. interface chrome ---------------------------------
 # Two independent axes, each persisted as its own setting:
@@ -2847,6 +2861,7 @@ LAYOUT_HUD = 3
 LAYOUT_SPLIT = 4
 LYRIC_LAYOUT_NAMES = ("classic", "bait", "timeline", "hud", "split")
 _UI_DOCK = 1
+_UI_CENTER = 2
 # legacy layout_mode (0..5) -> (lyric layout, interface chrome)
 _LEGACY_LAYOUT_UI = ((LAYOUT_CLASSIC, 0), (LAYOUT_BAIT, 0),
                      (LAYOUT_TIMELINE, 0), (LAYOUT_HUD, 0),
@@ -2865,6 +2880,36 @@ def ui_docked():
     """True when the interface chrome is the bottom dock."""
     return UI_MODE == _UI_DOCK
 
+
+def ui_centered():
+    """True when cover, title, artist and progress sit centred under the lyrics."""
+    return UI_MODE == _UI_CENTER
+
+
+# center interface: everything under the lyrics is one centred stack:
+# gap, small cover, title, artist, status, progress, hints. The cover is a kitty
+# image placed by absolute row/column, so the stack has a fixed height and the
+# cover column only depends on the terminal width, never on the track text.
+_CENTER_INFO_ROWS = 5        # title, artist, status, progress, hints
+_CENTER_COVER_ROWS = 3
+_CENTER_MIN_LYRIC_ROWS = 8   # below this the cover is dropped, only the text stays
+
+
+def _center_footer_rows(with_cover):
+    return 1 + _CENTER_INFO_ROWS + (_CENTER_COVER_ROWS if with_cover else 0)
+
+
+def _center_card(term_width, term_height):
+    """(cover_cols, cover_rows, cover_left, cover_top) of the centred cover, or
+    None when there is no room (text-only footer)."""
+    if (not term_height or term_width < 30
+            or term_height < _center_footer_rows(True) + 4 + _CENTER_MIN_LYRIC_ROWS):
+        return None
+    cw, ch = _term_cell_px()
+    cols = max(4, int(_CENTER_COVER_ROWS * ch / cw))
+    left = (term_width - cols) // 2   # same rounding as rich's Align.center in the panel
+    top = term_height - 2 - _CENTER_INFO_ROWS - _CENTER_COVER_ROWS
+    return cols, _CENTER_COVER_ROWS, left, top
 
 WORD_STYLE = 5  # 0 dots · 1 solid · 2 text · 3 sextant · 4 scaled (OSC 66) · 5 image · 6 ascii
 WORD_SIZE = 1  # 0 small · 1 medium · 2 large (per-word mode)
@@ -2907,7 +2952,7 @@ def show_settings(live, settings):
     tips = {
         "animation": "lyric style — " + " / ".join(ANIMATION_NAMES),
         "layout_mode": "classic · bait · timeline · hud · split (split = side-by-side translation)",
-        "ui_mode": "standard = footer + cover left · dock = bottom strip",
+        "ui_mode": "standard = footer + cover left · dock = bottom strip · center = cover + info centred under lyrics",
         "word_mode": "one word at a time, big + centered",
         "show_cover": "off = title + artist move to the top header (dock: bottom strip)",
         "cover_size": "small · medium · large",
@@ -5973,7 +6018,10 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
     layer), the panel is narrowed and shifted right by that many
     columns so it doesn't get drawn over the image area."""
     _sync_ui_accent()
-    panel_width = max(20, width - cover_offset)
+    center_ui = ui_centered()
+    center_card = _center_card(width, height) if (center_ui and cover_offset) else None
+    # center: the panel spans the full width, the cover is drawn under the lyrics
+    panel_width = max(20, width - (0 if center_ui else cover_offset))
     body_lines = []
     timeline_active = set()  # id()s of body_lines entries that get the bold rail segment
 
@@ -5990,7 +6038,9 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
     # border/padding/header/gaps/progress/hint, roughly; the top header
     # (shown only without cover art) needs two more rows or a full window overflows
     reserved = 15 if (not cover_offset and not ZEN_MODE
-                      and not ui_docked()) else 11
+                      and not ui_docked() and not center_ui) else 11
+    if center_ui:
+        reserved = 6 + _center_footer_rows(bool(center_card))
     available = max(0, height - reserved)
     context_lines = max(CONTEXT_LINES, min(MAX_CONTEXT_LINES, available // 2))
     # Two independent axes: the lyric arrangement and the interface chrome.
@@ -6646,7 +6696,7 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
         # Zen mode: drop the header chrome and vertically center the
         # active lyric in the remaining space so it sits dead-middle.
         header_parts = []
-        if not cover_offset and not ZEN_MODE:
+        if not cover_offset and not ZEN_MODE and not center_ui:
             header = Text(justify="center")
             header.append("✦ ", style=ACCENT)
             header.append(title or "unknown title", style=f"bold {ACCENT}")
@@ -6662,18 +6712,36 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
             header_parts.append(Text(""))
 
         footer_parts = []
-        footer_parts.append(Align.center(progress))
-        if shazam_active and cover_offset:
-            footer_parts.append(Text("songrec", style="dim italic", justify="center"))
-        if row1 or row2:
-            sep = "  ·  "
-            if row1:
-                footer_parts.append(Align.center(Text(sep.join(row1), style="dim")))
-            if row2:
-                footer_parts.append(Align.center(Text(sep.join(row2), style="dim")))
+        if center_ui:
+            # fixed height; the blank rows are where kitty draws the cover
+            clip = max(10, panel_width - 10)
+            clipped = lambda t: t if len(t) <= clip else t[:clip - 1] + "…"
+            footer_parts.extend([Text("")] * (1 + (center_card[1] if center_card else 0)))
+            footer_parts.append(Text(clipped(title or "unknown"), style=f"bold {ACCENT}", justify="center"))
+            who = Text(justify="center")
+            who.append(clipped(artist or ""), style=ARTIST_ACCENT)
+            if genre:
+                who.append("  ·  ", style="dim")
+                who.append(clipped(genre), style=f"dim {ACCENT_DIM}")
+            if shazam_active:
+                who.append("  ·  songrec", style="dim italic")
+            footer_parts.append(who)
+            footer_parts.append(Text(clipped(shazam_status_hint or ""), style=f"italic {WARN_ACCENT}", justify="center"))
+            footer_parts.append(Text("") if ZEN_MODE else Align.center(progress))
+            footer_parts.append(Text("") if ZEN_MODE else Align.center(Text("  ·  ".join(row1), style="dim")))
+        else:
+            footer_parts.append(Align.center(progress))
+            if shazam_active and cover_offset:
+                footer_parts.append(Text("songrec", style="dim italic", justify="center"))
+            if row1 or row2:
+                sep = "  ·  "
+                if row1:
+                    footer_parts.append(Align.center(Text(sep.join(row1), style="dim")))
+                if row2:
+                    footer_parts.append(Align.center(Text(sep.join(row2), style="dim")))
 
-        if ZEN_MODE:
-            footer_parts = []  # zen: lyrics only, no progress/hints
+            if ZEN_MODE:
+                footer_parts = []  # zen: lyrics only, no progress/hints
 
         usable = max(8, height - 4)
         body_h = max(1, sum(1 for t in body_lines if not (isinstance(t, Text) and not t.plain)))
@@ -6703,8 +6771,13 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
             want_above = (usable - body_vis) // 2 - header_h - lane_rows
             # bait: center in the visible empty area, not on the whole panel
             # (the footer eats the bottom rows, so panel-centering looks low)
-            if not bait_sub and want_above >= 0 and free - want_above >= 0:
+            if not bait_sub and not center_ui and want_above >= 0 and free - want_above >= 0:
                 above = want_above
+                below = free - above
+            elif center_ui:
+                # the stacked footer is tall, so true panel-centring rarely fits:
+                # sit as close to it as the room allows, keeping one blank row
+                above = max(above, min(free - 1, want_above))
                 below = free - above
             blocks.extend(header_parts)  # empty in zen when cover shown
             blocks.extend([Text("")] * above)
@@ -6730,7 +6803,7 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
         title=" Sweep Lyrics ",
         title_align="left",
     )
-    if not cover_offset:
+    if not cover_offset or center_ui:
         return panel
 
     # ── cover + caption column (aggressive 2-col) ─────────────────────
