@@ -733,12 +733,25 @@ class TestAnimLaneRows(unittest.TestCase):
         # Bounce does not shrink on a short terminal: still one row.
         self.assertEqual(self.app._anim_lane_rows(5), BOUNCE_LANE_ROWS)
 
-    def test_per_word_mode_reserves_no_lane(self):
-        # Cycling animations in per-word mode must not move the big word.
+    def test_per_word_mode_lane_only_for_dot(self):
+        # The dot's 2-row lane reuses the blank row above the word: +1 row.
+        # Every other style must leave the big word where it is.
         self.app.WORD_MODE = True
-        for name in ("wipe", "dot", "bounce", "none", "typewriter", "underline"):
+        for name in ("wipe", "bounce", "none", "typewriter", "underline"):
             self.app.set_animation(name)
             self.assertEqual(self.app._anim_lane_rows(24), 0)
+        self.app.set_animation("dot")
+        self.assertEqual(self.app._anim_lane_rows(24), 1)
+
+    def test_per_word_dot_lane_follows_wipe_edge(self):
+        width = 20
+        for wp, col in ((0.0, 0), (0.5, round(19 * 0.5)), (1.0, 19)):
+            rows = self.app._word_dot_lane(width, wp, 0.0, 1.0, "#ff00aa")
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(len(r.plain) == width for r in rows))
+            dots = [(i, r.plain.index("\u25cf")) for i, r in enumerate(rows) if "\u25cf" in r.plain]
+            self.assertEqual(len(dots), 1)
+            self.assertEqual(dots[0][1], col)
 
 
 class TestTypewriter(unittest.TestCase):

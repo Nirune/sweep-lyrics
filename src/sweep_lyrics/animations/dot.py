@@ -56,6 +56,8 @@ __all__ = [
     "DOT_HEIGHT_SUBROWS",
     "SUBPIXELS_PER_ROW",
     "arc_window",
+    "bob_subrow",
+    "estimate_bob_hz",
     "clamp_subrow",
     "dot_column",
     "dot_subrow",
@@ -246,12 +248,13 @@ def dot_subrow(state: AnimState, lane_rows: int = DOT_LANE_ROWS) -> int:
         return rest
     idx = min(state.word_idx, state.word_count - 1)
     elapsed = max(0.0, state.sync_pos - state.words[idx].onset)
-    
-    # Estimate bobbing frequency from word timings (tempo-aware)
-    bob_hz = estimate_bob_hz(state.words)
-    
+    return bob_subrow(elapsed, estimate_bob_hz(state.words), lane_rows)
+
+
+def bob_subrow(elapsed: float, bob_hz: float, lane_rows: int = DOT_LANE_ROWS) -> int:
+    """Resting bob: bottom of the lane at ``elapsed == 0``, tempo from ``bob_hz``."""
     bob = 0.5 - 0.5 * math.cos(2.0 * math.pi * bob_hz * elapsed)
-    return clamp_subrow(rest - DOT_BOB_SUBROWS * bob, lane_rows)
+    return clamp_subrow(max_subrow(lane_rows) - DOT_BOB_SUBROWS * bob, lane_rows)
 
 
 def dot_style(phase: float, accent_hex: str) -> str:

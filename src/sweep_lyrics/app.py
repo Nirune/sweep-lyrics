@@ -36,6 +36,7 @@ import tty
 import math
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import requests
 from rich import box as rich_box
@@ -2603,7 +2604,6 @@ _SETTINGS_CATEGORIES = [
         ("word_mode",            "Per-word mode",            "bool",  True,  None, None, None),
         ("word_size",            "Per-word size",            "int",   1,    0,     2,    1),
         ("word_style",           "Per-word style",           "int",   5,    0,     6,    1),
-        ("word_gradient",        "Per-word gradient",        "int",   3,    0,     3,    1),
     ]),
     ("interface", "Interface", [
         ("ui_mode",              "Mode",                     "int",   0,    0,     1,    1),
@@ -2734,7 +2734,7 @@ def apply_settings(s):
     global ONSET_ENABLED, ONSET_BLEND, ONSET_SILENCE_RMS, GLOBAL_OFFSET_STEP
     global CONTEXT_LINES, _INTER_WORD_PAUSE, POLL_INTERVAL
     global ONSET_FLUX_PERCENTILE, ONSET_MIN_INTERVAL, SHAZAM_OFFSET_FUDGE
-    global LAYOUT_MODE, UI_MODE, COVER_ACCENT_ENABLED, WORD_MODE, WORD_SIZE, WORD_STYLE, WORD_GRADIENT
+    global LAYOUT_MODE, UI_MODE, COVER_ACCENT_ENABLED, WORD_MODE, WORD_SIZE, WORD_STYLE
     global COVER_ENABLED
     global INSTRUMENTAL_ENABLED
     global SHOW_ADLIB
@@ -2808,10 +2808,6 @@ def apply_settings(s):
     except (TypeError, ValueError):
         WORD_SIZE = 1
     try:
-        WORD_GRADIENT = max(0, min(3, int(s.get("word_gradient", 3))))
-    except (TypeError, ValueError):
-        WORD_GRADIENT = 0
-    try:
         WORD_STYLE = max(0, min(6, int(s.get("word_style", 5))))
     except (TypeError, ValueError):
         WORD_STYLE = 1
@@ -2870,7 +2866,6 @@ def ui_docked():
     return UI_MODE == _UI_DOCK
 
 
-WORD_GRADIENT = 3  # 0 off · 1 letter · 2 column · 3 wipe (per-word mode)
 WORD_STYLE = 5  # 0 dots · 1 solid · 2 text · 3 sextant · 4 scaled (OSC 66) · 5 image · 6 ascii
 WORD_SIZE = 1  # 0 small · 1 medium · 2 large (per-word mode)
 # ---- instrumental icon (intro / long breaks / outro) -------------------
@@ -2924,7 +2919,6 @@ def show_settings(live, settings):
         "accent_fade": "how long the UI colour takes to settle on a new song (0 = instant)",
         "show_adlib": "show words in parentheses (adlibs / backing vocals)",
         "word_style": "dots/solid/text/sextant/scaled/image/ascii",
-        "word_gradient": "off/letter/column/wipe (wipe = karaoke fill)",
         "word_size": "small · medium · large",
         "onset_flux_pct": "lower = more sensitive (try 55-65 if n=0 a lot)",
         "onset_min_interval": "lower = allow denser onsets (rap / fast vocals)",
@@ -2935,7 +2929,7 @@ def show_settings(live, settings):
         "transition_duration": "how long the transition animation lasts",
     }
     menu_tips = {"advanced": "tuning knobs, safe to leave alone"}
-    named = ("layout_mode", "ui_mode", "word_size", "word_style", "word_gradient",
+    named = ("layout_mode", "ui_mode", "word_size", "word_style",
              "cover_size", "cover_shape", "panel_corners",
              "translate_lang", "animation")
 
@@ -2958,11 +2952,6 @@ def show_settings(live, settings):
                 return PANEL_BOX_NAMES[int(val)]
             except (TypeError, ValueError, IndexError):
                 return PANEL_BOX_NAMES[0]
-        if key == "word_gradient":
-            try:
-                return _WORD_GRAD_NAMES[int(val)]
-            except (TypeError, ValueError, IndexError):
-                return _WORD_GRAD_NAMES[0]
         if key == "word_style":
             try:
                 return _WORD_STYLE_NAMES[int(val)]
@@ -4358,7 +4347,6 @@ _WORD_SIZE_DOTS = {
 _ASCII_SCALE = {0: (1, 1), 1: (2, 1), 2: (3, 1), 3: (4, 2)}
 
 
-_WORD_GRAD_NAMES = ("off", "letter", "column", "wipe")
 _WIPE_REST = (235, 235, 235)  # un-sung part of the word in wipe mode
 # 'image' style tuning (kitty graphics)
 _IMG_REST = (190, 195, 200)     # un-sung part in wipe mode (softer than _WIPE_REST)
@@ -5409,6 +5397,26 @@ def animated_line(text, frac, accent_hex, word_timings, sync_pos, line_start,
     return line, list(frame.above)
 
 
+def _row_cells(row):
+    """Display width of a big-word row (str, Text, or an OSC 66 row)."""
+    if isinstance(row, Text):
+        return cell_len(row.plain)
+    return getattr(row, "cells", None) or cell_len(str(row))
+
+
+def _word_dot_lane(width, wp, elapsed, bob_hz, accent_hex):
+    """Two lane rows for the per-word dot: it rides the wipe edge across the
+    word while bobbing at the song's tempo (same bob as the full-lyrics dot)."""
+    d = animations.dot
+    width = max(1, width)
+    row = min(d.DOT_LANE_ROWS - 1, d.bob_subrow(elapsed, bob_hz) // d.SUBPIXELS_PER_ROW)
+    rows = [Text(d.LANE_BLANK * width) for _ in range(d.DOT_LANE_ROWS)]
+    chars = [d.LANE_BLANK] * width
+    chars[max(0, min(width - 1, round((width - 1) * wp)))] = d.DOT_GLYPH
+    rows[row] = Text("".join(chars), style=d.dot_style(0.0, accent_hex))
+    return rows
+
+
 def _anim_lane_rows(height=None):
     """Rows the active style draws above the lyric line.
 
@@ -5430,10 +5438,10 @@ def _anim_lane_rows(height=None):
     """
     anim = animation_instance()
     if WORD_MODE:
-        # Per-word mode draws the big word instead of calling animated_line(),
-        # so no lane is ever rendered there. Reserving one would shift the word
-        # up whenever the user cycles to a lane style.
-        return 0
+        # Per-word mode draws the big word instead of calling animated_line().
+        # Only the dot has a lane there: 2 rows, one of which replaces the blank
+        # row that already sits above the word, so it adds exactly one row.
+        return 1 if ANIMATION == "dot" else 0
     if not anim:
         return 0
     fn = getattr(anim, "lane_rows_for", None)
@@ -6268,12 +6276,14 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
                         w = re.sub(r"^[^\w(]+|[^\w)?!]+$", "", w)
                         w = re.sub(r"[^\w'’\-()?!]", "", w).replace("_", "")
                         big, extra, letters = None, None, []
-                        grad = max(0, min(3, WORD_GRADIENT))
+                        # per-word look follows the lyric animation: none = flat, else wipe
+                        grad = 0 if ANIMATION == "none" else 3
+                        dot_lane = 1 if (ANIMATION == "dot" and HAVE_ANIMATIONS) else 0
                         ga = _hex_to_rgb(active_accent_hex)
                         gb = _grad_end(ga)
                         eff_style = _effective_word_style(WORD_STYLE)
                         sz_idx = max(0, min(2, WORD_SIZE))
-                        max_cw, max_ch = max(10, panel_width - 8), max(3, available - 2)
+                        max_cw, max_ch = max(10, panel_width - 8), max(3, available - 2 - dot_lane)
                         if eff_style in (0, 1, 3, 6):
                             big = _big_word_rows(
                                 w, max_cw, max_ch,
@@ -6288,6 +6298,7 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
                                 w, base, max_cw, max_ch, sz_idx,
                                 grad, wp, _grad_end(base))
                         body_lines.append(Text(""))
+                        word_at = len(body_lines)
                         if extra:
                             body_lines.extend(extra)
                         elif big:
@@ -6309,6 +6320,16 @@ def render_frame(artist, title, entries, pos, duration, status, width, height,
                                 body_lines.extend(_color_rows([spaced], lt, grad, wp, ga, gb))
                             else:
                                 body_lines.append(Text(spaced, style=f"bold {active_accent_hex}"))
+                        if dot_lane and len(body_lines) > word_at:
+                            onset = (active_word_timings[wk][0]
+                                     if active_word_timings and wk < len(active_word_timings)
+                                     else line_start)
+                            hz = animations.dot.estimate_bob_hz(
+                                [SimpleNamespace(onset=t[0]) for t in active_word_timings or ()])
+                            # the blank row above the word becomes the lane's bottom row
+                            body_lines[word_at - 1:word_at] = _word_dot_lane(
+                                _row_cells(body_lines[word_at]), wp,
+                                max(0.0, sync_pos - onset), hz, active_accent_hex)
                         body_lines.append(Text(""))
                         if wn >= 1:
                             # one dot per word, current one lit. Long (rap) lines
